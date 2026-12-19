@@ -1,0 +1,18 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 16
+VisualStudioVersion = 16.0.30000.0
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DesktopToolbox", "DesktopToolbox.csproj", "{7C4D3B68-92A1-4B2C-8F14-31E5F7B48E21}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|AnyCPU = Debug|AnyCPU
+		Release|AnyCPU = Release|AnyCPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7C4D3B68-92A1-4B2C-8F14-31E5F7B48E21}.Debug|AnyCPU.ActiveCfg = Debug|AnyCPU
+		{7C4D3B68-92A1-4B2C-8F14-31E5F7B48E21}.Debug|AnyCPU.Build.0 = Debug|AnyCPU
+		{7C4D3B68-92A1-4B2C-8F14-31E5F7B48E21}.Release|AnyCPU.ActiveCfg = Release|AnyCPU
+		{7C4D3B68-92A1-4B2C-8F14-31E5F7B48E21}.Release|AnyCPU.Build.0 = Release|AnyCPU
+	EndGlobalSection
+EndGlobal

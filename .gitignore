@@ -1,0 +1,37 @@
+# 编译与构建产物
+bin/
+obj/
+dist/
+*.exe
+*.dll
+*.pdb
+*.cache
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Visual Studio / IDE
+.vs/
+.vscode/
+.idea/
+packages/
+
+# 本地备份、设计拉取临时目录与运行日志
+_backup_*/
+_stitch_design/
+data/
+logs/
+*.log
+
+# 敏感文件（严禁上传密钥或本地隐私配置）
+.env
+*.env
+*secret*
+*token*
+*cookie*
+cookies.txt
+settings.json
+tools.json
+categories.json
+video_downloader_settings.json

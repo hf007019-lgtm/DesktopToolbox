@@ -1,0 +1,248 @@
+<Window x:Class="DesktopToolbox.Views.SettingsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="设置与数据管理"
+        Width="780"
+        Height="640"
+        MinWidth="680"
+        MinHeight="540"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+    <Grid Margin="22,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 顶部头部 -->
+        <Grid Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Width="40" Height="40" CornerRadius="10" Background="{DynamicResource AccentSoftBrush}" Margin="0,0,12,0" VerticalAlignment="Center">
+                <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="设置与数据管理" FontSize="18" FontWeight="Bold"/>
+                <TextBlock Text="配置外观主题、系统启动行为、开发运行环境以及配置备份与恢复"
+                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- 分段胶囊选项卡 -->
+        <TabControl Grid.Row="1">
+            <!-- 1. 外观与行为 -->
+            <TabItem Header="外观与行为">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+                    <StackPanel>
+                        <TextBlock Text="界面与交互偏好" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel>
+                                <TextBlock Text="界面主题" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="ThemeCombo" Style="{DynamicResource ModernComboBoxStyle}" SelectionChanged="ThemeCombo_SelectionChanged">
+                                    <ComboBoxItem Content="深色模式" Tag="Dark"/>
+                                    <ComboBoxItem Content="浅色模式" Tag="Light"/>
+                                </ComboBox>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="工具卡片密度" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="CardSizeCombo" Style="{DynamicResource ModernComboBoxStyle}">
+                                    <ComboBoxItem Content="紧凑尺寸" Tag="Small"/>
+                                    <ComboBoxItem Content="舒适尺寸" Tag="Medium"/>
+                                    <ComboBoxItem Content="宽大尺寸" Tag="Large"/>
+                                </ComboBox>
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="点击主窗口关闭按钮时" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="CloseActionCombo" Style="{DynamicResource ModernComboBoxStyle}">
+                                    <ComboBoxItem Content="最小化到系统托盘" Tag="MinimizeToTray"/>
+                                    <ComboBoxItem Content="直接退出工具箱" Tag="ExitApplication"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="默认本地工具浏览目录" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="DefaultDirBox" Style="{DynamicResource ModernTextBoxStyle}"/>
+                                    <Button Grid.Column="1" Content="浏览" Style="{DynamicResource SecondaryButtonStyle}" Margin="8,0,0,0" Click="BrowseDefaultDir_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Grid>
+
+                        <StackPanel Margin="0,0,0,16">
+                            <TextBlock Text="开源项目自动部署统一管理目录（每个项目在该目录下独立隔离存放）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,5"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="ManagedRootBox" Style="{DynamicResource ModernTextBoxStyle}"/>
+                                <Button Grid.Column="1" Content="浏览" Style="{DynamicResource SecondaryButtonStyle}" Margin="8,0,0,0" Click="BrowseManagedRoot_Click"/>
+                            </Grid>
+                        </StackPanel>
+
+                        <Separator Margin="0,2,0,14"/>
+                        <TextBlock Text="系统集成与安全" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                        <CheckBox x:Name="StartupCheckBox" Content="开机自动启动工具箱（仅写入当前用户注册表）" Margin="0,2,0,10"/>
+                        <CheckBox x:Name="MinimizeTrayCheckBox" Content="最小化窗口时隐藏到系统托盘" Margin="0,0,0,10"/>
+                        <CheckBox x:Name="ScriptConfirmCheckBox" Content="启动脚本或自定义命令前显示执行命令与安全风险提示（推荐开启）"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- 2. 部署与智能助手 -->
+            <TabItem Header="部署与智能助手">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+                    <StackPanel>
+                        <TextBlock Text="脚本运行环境" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                        <StackPanel Margin="0,0,0,16">
+                            <TextBlock x:Name="NodeStatusText" Text="前端运行环境：检测中..." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="NodeExeBox" Style="{DynamicResource ModernTextBoxStyle}" Tag="前端运行程序路径（留空则自动探测）"/>
+                                <Button Grid.Column="1" Content="自动探测" Style="{DynamicResource SecondaryButtonStyle}" Margin="8,0,0,0" Click="ScanNode_Click"/>
+                                <Button Grid.Column="2" Content="浏览程序..." Style="{DynamicResource SecondaryButtonStyle}" Margin="6,0,0,0" Click="BrowseNode_Click"/>
+                            </Grid>
+                        </StackPanel>
+
+                        <Separator Margin="0,0,0,14"/>
+                        <TextBlock Text="开源仓库访问令牌（可选）" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                        <StackPanel Margin="0,0,0,16">
+                            <TextBlock Text="填写个人访问令牌可避免未认证接口每小时 60 次限流，仅本地加密存储、不随配置导出"
+                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                            <PasswordBox x:Name="GitHubTokenBox"/>
+                        </StackPanel>
+
+                        <Separator Margin="0,0,0,14"/>
+                        <TextBlock Text="大模型辅助分类与摘要建议（可选）" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                        <CheckBox x:Name="EnableAiCheckBox" Content="启用兼容接口大模型辅助分类与摘要建议（所有命令仍须通过本地安全规则引擎）" Margin="0,2,0,12"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="接口地址" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                                <TextBox x:Name="AiEndpointBox" Style="{DynamicResource ModernTextBoxStyle}" Tag="填写兼容接口地址..."/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="模型名称" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                                <TextBox x:Name="AiModelBox" Style="{DynamicResource ModernTextBoxStyle}" Tag="填写模型名称..."/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="接口密钥" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                                <PasswordBox x:Name="AiApiKeyBox" ToolTip="大模型接口密钥"/>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- 3. 解释器环境 -->
+            <TabItem Header="解释器环境">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="脚本解释器与虚拟环境" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock Text="管理本地系统解释器及独立虚拟环境，供脚本工具一键选用"
+                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Content="自动扫描" Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,0" Click="ScanPython_Click"/>
+                            <Button Content="+ 手动添加" Style="{DynamicResource PrimaryButtonStyle}" Click="AddPython_Click"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <ListBox x:Name="PythonEnvListBox" Grid.Row="1" Margin="0,0,0,12">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="4,4">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding DisplayText}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding ExecutablePath}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <StackPanel Grid.Row="2" Orientation="Horizontal">
+                        <Button Content="设为默认环境" Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,0" Click="SetDefaultPython_Click"/>
+                        <Button Content="移除选中环境" Style="{DynamicResource DangerButtonStyle}" Click="RemovePython_Click"/>
+                    </StackPanel>
+                </Grid>
+            </TabItem>
+
+            <!-- 4. 数据与备份 -->
+            <TabItem Header="数据与备份">
+                <StackPanel>
+                    <TextBlock Text="本地数据存储位置" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                    <Border Background="{DynamicResource InputBackgroundBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}"
+                            BorderThickness="1" CornerRadius="9" Padding="12,10" Margin="0,0,0,14">
+                        <TextBlock x:Name="DataDirText" Text="" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                    </Border>
+
+                    <TextBlock Text="快捷操作" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                    <WrapPanel Margin="0,0,0,18">
+                        <Button Content="打开数据目录" Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,8" Click="OpenDataDir_Click"/>
+                        <Button Content="迁移数据目录..." Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,8" Click="ChangeDataDir_Click"/>
+                        <Button Content="导出配置 (已脱敏)" Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,8" Click="ExportConfig_Click"/>
+                        <Button Content="导入配置" Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,8" Click="ImportConfig_Click"/>
+                        <Button Content="立即创建快照备份" Style="{DynamicResource PrimaryButtonStyle}" Margin="0,0,8,8" Click="CreateBackup_Click"/>
+                    </WrapPanel>
+
+                    <Separator Margin="0,0,0,14"/>
+                    <TextBlock Text="从历史快照恢复" Style="{DynamicResource SectionHeaderTextStyle}"/>
+                    <TextBlock Text="选择此前自动或手动保存的备份快照，一键恢复工具列表与分类配置" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="BackupsCombo" Style="{DynamicResource ModernComboBoxStyle}" DisplayMemberPath="DisplayText"/>
+                        <Button Grid.Column="1" Content="从此备份恢复" Style="{DynamicResource DangerButtonStyle}" Margin="10,0,0,0" Click="RestoreBackup_Click"/>
+                    </Grid>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+
+        <!-- 底部操作栏 -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button Content="取消" Style="{DynamicResource SecondaryButtonStyle}" Width="96" Margin="0,0,10,0" Click="Cancel_Click" IsCancel="True"/>
+            <Button Content="保存设置" Style="{DynamicResource PrimaryButtonStyle}" Width="116" Click="Save_Click" IsDefault="True"/>
+        </StackPanel>
+    </Grid>
+</Window>
