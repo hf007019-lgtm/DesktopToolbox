@@ -18,9 +18,7 @@
         <Setter Property="SnapsToDevicePixels" Value="True"/>
     </Style>
 
-    <Style TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
-    </Style>
+    <!-- 不覆盖隐式 TextBlock.Foreground，使其自动继承 Window / Button / TabItem / MenuItem 的前景色 -->
 
     <Style x:Key="TitleTextStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="20"/>
