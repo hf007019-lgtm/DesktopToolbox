@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -22,6 +23,15 @@ namespace DesktopToolbox.Views
         public string CookieFilePath { get; set; }
         public bool CookieDisabled { get; set; }
         public string FormatTag { get; set; }
+
+        // 抖音关键词自动采集偏好
+        public string LastAutoKeyword { get; set; }
+        public string LastAutoInclude { get; set; }
+        public string LastAutoExclude { get; set; }
+        public int AutoTargetCount { get; set; }
+        public bool? AutoStartDownload { get; set; }
+        public bool? AutoSubfolder { get; set; }
+        public bool? AutoSkipDuplicates { get; set; }
     }
 
     public partial class VideoDownloaderWindow : Window
@@ -29,12 +39,20 @@ namespace DesktopToolbox.Views
         private readonly ToolItem _tool;
         private readonly DataStoreService _dataStore;
         private readonly bool _isDarkTheme;
+        private readonly DouyinHistoryStore _historyStore;
+        private readonly ObservableCollection<DouyinCollectedVideo> _autoVideos = new ObservableCollection<DouyinCollectedVideo>();
+
         private bool _isInitializing = true;
 
+        // 单条下载状态
         private Process _runningProcess;
         private volatile bool _isNativeDownloading;
         private volatile bool _userStopped;
         private Stopwatch _watch;
+
+        // 关键词批量采集/下载状态
+        private volatile bool _isAutoBusy;
+        private CancellationTokenSource _autoCts;
 
         private string _cookieFilePath = string.Empty;
         private bool _cookieDisabled;
@@ -75,6 +93,8 @@ namespace DesktopToolbox.Views
             _tool = tool ?? new ToolItem();
             _dataStore = dataStore;
             _isDarkTheme = isDarkTheme;
+            _historyStore = new DouyinHistoryStore(ResolveToolBaseDir());
+            AutoVideosGrid.ItemsSource = _autoVideos;
 
             try
             {
@@ -95,10 +115,13 @@ namespace DesktopToolbox.Views
             }
 
             LoadPreferences();
+            RefreshHistoryCountUi();
+            UpdateAutoTargetDirPreview();
+            UpdateAutoRunButtonText();
             _isInitializing = false;
         }
 
-        private string GetPrefsFilePath()
+        private string ResolveToolBaseDir()
         {
             string baseDir = _tool.InstallDirectory;
             if (string.IsNullOrWhiteSpace(baseDir) && !string.IsNullOrWhiteSpace(_tool.TargetPath))
@@ -107,17 +130,20 @@ namespace DesktopToolbox.Views
             }
             if (!string.IsNullOrWhiteSpace(baseDir) && Directory.Exists(baseDir))
             {
-                return Path.Combine(baseDir, "video_downloader_settings.json");
+                return baseDir;
             }
-
-            string appData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DesktopToolbox");
-            if (!Directory.Exists(appData))
+            string preferred = @"E:\APP\DesktopToolboxTools\yt-dlp";
+            if (Directory.Exists(@"E:\"))
             {
-                try { Directory.CreateDirectory(appData); } catch { }
+                try { if (!Directory.Exists(preferred)) Directory.CreateDirectory(preferred); } catch { }
+                return preferred;
             }
-            return Path.Combine(appData, "video_downloader_settings.json");
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopToolbox");
+        }
+
+        private string GetPrefsFilePath()
+        {
+            return Path.Combine(ResolveToolBaseDir(), "video_downloader_settings.json");
         }
 
         private void LoadPreferences()
@@ -174,6 +200,17 @@ namespace DesktopToolbox.Views
                 FormatCombo.SelectedIndex = 0;
             }
 
+            if (prefs != null)
+            {
+                if (!string.IsNullOrWhiteSpace(prefs.LastAutoKeyword)) AutoKeywordBox.Text = prefs.LastAutoKeyword;
+                if (!string.IsNullOrWhiteSpace(prefs.LastAutoInclude)) AutoIncludeBox.Text = prefs.LastAutoInclude;
+                if (!string.IsNullOrWhiteSpace(prefs.LastAutoExclude)) AutoExcludeBox.Text = prefs.LastAutoExclude;
+                AutoCountBox.Text = (prefs.AutoTargetCount > 0 ? prefs.AutoTargetCount : 10).ToString();
+                AutoStartDownloadCheck.IsChecked = prefs.AutoStartDownload.HasValue ? prefs.AutoStartDownload.Value : true;
+                AutoSubfolderCheck.IsChecked = prefs.AutoSubfolder.HasValue ? prefs.AutoSubfolder.Value : true;
+                AutoSkipDupCheck.IsChecked = prefs.AutoSkipDuplicates.HasValue ? prefs.AutoSkipDuplicates.Value : true;
+            }
+
             UpdateCookieStatusUi();
         }
 
@@ -189,12 +226,23 @@ namespace DesktopToolbox.Views
                     fmtTag = Convert.ToString(fmtItem.Tag);
                 }
 
+                int cnt = 10;
+                int.TryParse((AutoCountBox.Text ?? string.Empty).Trim(), out cnt);
+                if (cnt <= 0) cnt = 10;
+
                 VideoDownloaderPrefs prefs = new VideoDownloaderPrefs
                 {
                     SaveDirectory = (SaveDirBox.Text ?? string.Empty).Trim(),
                     CookieFilePath = _cookieFilePath ?? string.Empty,
                     CookieDisabled = _cookieDisabled,
-                    FormatTag = fmtTag
+                    FormatTag = fmtTag,
+                    LastAutoKeyword = (AutoKeywordBox.Text ?? string.Empty).Trim(),
+                    LastAutoInclude = (AutoIncludeBox.Text ?? string.Empty).Trim(),
+                    LastAutoExclude = (AutoExcludeBox.Text ?? string.Empty).Trim(),
+                    AutoTargetCount = cnt,
+                    AutoStartDownload = AutoStartDownloadCheck.IsChecked == true,
+                    AutoSubfolder = AutoSubfolderCheck.IsChecked == true,
+                    AutoSkipDuplicates = AutoSkipDupCheck.IsChecked == true
                 };
 
                 string json = JsonHelper.Serialize(prefs, true);
@@ -242,13 +290,52 @@ namespace DesktopToolbox.Views
             }
         }
 
+        private void RefreshHistoryCountUi()
+        {
+            if (HistoryCountText != null)
+            {
+                HistoryCountText.Text = string.Format("（已记录 {0} 个历史）", _historyStore.Count);
+            }
+        }
+
+        private string ResolveAutoSaveDirectory()
+        {
+            string baseDir = (SaveDirBox.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(baseDir)) baseDir = ResolveDefaultSaveDir();
+            if (AutoSubfolderCheck != null && AutoSubfolderCheck.IsChecked == true)
+            {
+                string kw = (AutoKeywordBox.Text ?? string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(kw))
+                {
+                    string safeFolder = SanitizeFileName(kw, "抖音采集");
+                    return Path.Combine(baseDir, safeFolder);
+                }
+            }
+            return baseDir;
+        }
+
+        private void UpdateAutoTargetDirPreview()
+        {
+            if (AutoTargetDirPreview != null)
+            {
+                AutoTargetDirPreview.Text = "保存目录：" + ResolveAutoSaveDirectory() + "（可在「单条视频下载」中更改基础保存位置）";
+            }
+        }
+
+        private void UpdateAutoRunButtonText()
+        {
+            if (AutoRunBtn != null && AutoStartDownloadCheck != null)
+            {
+                AutoRunBtn.Content = AutoStartDownloadCheck.IsChecked == true ? "一键搜索并自动下载" : "搜索并采集视频列表";
+            }
+        }
+
         private string ExtractFirstUrl(string rawText)
         {
             if (string.IsNullOrWhiteSpace(rawText)) return string.Empty;
             Match m = UrlExtractRegex.Match(rawText.Trim());
             if (!m.Success) return string.Empty;
-            string url = m.Value.TrimEnd('.', ',', ';', ')', ']', '!', '?', '，', '。', '！', '？');
-            return url;
+            return m.Value.TrimEnd('.', ',', ';', ')', ']', '!', '?', '，', '。', '！', '？');
         }
 
         private static bool IsDouyinUrl(string url)
@@ -264,6 +351,12 @@ namespace DesktopToolbox.Views
             {
                 return url.IndexOf("douyin.com", StringComparison.OrdinalIgnoreCase) >= 0;
             }
+        }
+
+        private bool IsAudioOnlySelected()
+        {
+            ComboBoxItem fmtItem = FormatCombo.SelectedItem as ComboBoxItem;
+            return fmtItem != null && string.Equals(Convert.ToString(fmtItem.Tag), "audio", StringComparison.OrdinalIgnoreCase);
         }
 
         private void UrlInputBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -304,11 +397,45 @@ namespace DesktopToolbox.Views
         private void SaveDirBox_LostFocus(object sender, RoutedEventArgs e)
         {
             SavePreferences();
+            UpdateAutoTargetDirPreview();
         }
 
         private void FormatCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             SavePreferences();
+        }
+
+        private void AutoConfig_Changed(object sender, TextChangedEventArgs e)
+        {
+            UpdateAutoTargetDirPreview();
+        }
+
+        private void AutoConfig_LostFocus(object sender, RoutedEventArgs e)
+        {
+            SavePreferences();
+            UpdateAutoTargetDirPreview();
+        }
+
+        private void AutoOptionCheck_Click(object sender, RoutedEventArgs e)
+        {
+            UpdateAutoRunButtonText();
+            UpdateAutoTargetDirPreview();
+            SavePreferences();
+        }
+
+        private void ClearHistoryBtn_Click(object sender, RoutedEventArgs e)
+        {
+            MessageBoxResult res = MessageBox.Show(
+                this,
+                "确定要清空已下载的抖音去重历史记录吗？（不会删除电脑上已保存的视频文件）",
+                "清空去重历史",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (res == MessageBoxResult.Yes)
+            {
+                _historyStore.Clear();
+                RefreshHistoryCountUi();
+            }
         }
 
         private void BrowseSaveDir_Click(object sender, RoutedEventArgs e)
@@ -323,12 +450,22 @@ namespace DesktopToolbox.Views
             {
                 SaveDirBox.Text = fbd.SelectedPath;
                 SavePreferences();
+                UpdateAutoTargetDirPreview();
             }
         }
 
         private void OpenSaveDir_Click(object sender, RoutedEventArgs e)
         {
-            string dir = (SaveDirBox.Text ?? string.Empty).Trim();
+            OpenFolderSafe((SaveDirBox.Text ?? string.Empty).Trim());
+        }
+
+        private void AutoOpenDirBtn_Click(object sender, RoutedEventArgs e)
+        {
+            OpenFolderSafe(ResolveAutoSaveDirectory());
+        }
+
+        private void OpenFolderSafe(string dir)
+        {
             if (string.IsNullOrWhiteSpace(dir)) return;
             try
             {
@@ -390,7 +527,7 @@ namespace DesktopToolbox.Views
             }
             else
             {
-                ResultCard.SetResourceReference(Border.BackgroundProperty, "CardBackgroundBrush");
+                ResultCard.SetResourceReference(Border.BackgroundProperty, "InputBackgroundBrush");
                 ResultCard.SetResourceReference(Border.BorderBrushProperty, "BorderBrushSubtle");
             }
         }
@@ -443,14 +580,16 @@ namespace DesktopToolbox.Views
             return string.Empty;
         }
 
-        private bool IsBusy()
+        private bool IsSingleBusy()
         {
             return _runningProcess != null || _isNativeDownloading;
         }
 
+        // ==================== 标签页 1：单条视频下载 ====================
+
         private void DownloadBtn_Click(object sender, RoutedEventArgs e)
         {
-            if (IsBusy()) return;
+            if (IsSingleBusy()) return;
 
             string url = ExtractFirstUrl(UrlInputBox.Text);
             if (string.IsNullOrWhiteSpace(url))
@@ -479,13 +618,7 @@ namespace DesktopToolbox.Views
             }
 
             SavePreferences();
-
-            bool audioOnly = false;
-            ComboBoxItem fmtItem = FormatCombo.SelectedItem as ComboBoxItem;
-            if (fmtItem != null && string.Equals(Convert.ToString(fmtItem.Tag), "audio", StringComparison.OrdinalIgnoreCase))
-            {
-                audioOnly = true;
-            }
+            bool audioOnly = IsAudioOnlySelected();
 
             if (IsDouyinUrl(url))
             {
@@ -534,8 +667,207 @@ namespace DesktopToolbox.Views
             argsList.Add("-o \"%(title)s.%(ext)s\"");
             argsList.Add("\"" + url + "\"");
 
-            string finalArgs = string.Join(" ", argsList.ToArray());
-            StartDownloadProcess(finalArgs, saveDir);
+            StartDownloadProcess(string.Join(" ", argsList.ToArray()), saveDir);
+        }
+
+        /// <summary>
+        /// 可复用的抖音直连无水印下载核心（供单条下载和关键词批量下载共用）
+        /// </summary>
+        private bool DownloadSingleDouyinVideoSync(
+            string url,
+            string saveDir,
+            bool audioOnly,
+            Func<bool> isCancelled,
+            Action<double, long, long, double> onProgress,
+            Action<string> onStage,
+            out string savedFilePath,
+            out string resolvedVideoId,
+            out string resolvedTitle,
+            out string errorSummary,
+            out string errorAdvice,
+            out string errorRaw)
+        {
+            savedFilePath = string.Empty;
+            resolvedVideoId = string.Empty;
+            resolvedTitle = string.Empty;
+            errorSummary = string.Empty;
+            errorAdvice = string.Empty;
+            errorRaw = string.Empty;
+
+            string tempPartFile = string.Empty;
+            try
+            {
+                string targetShareUrl = url;
+                Match idMatch = DouyinIdRegex.Match(url);
+                if (idMatch.Success)
+                {
+                    resolvedVideoId = idMatch.Groups[1].Value;
+                    if (url.IndexOf("v.douyin.com", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        targetShareUrl = "https://www.iesdouyin.com/share/video/" + resolvedVideoId + "/";
+                    }
+                }
+
+                HttpWebRequest pageReq = (HttpWebRequest)WebRequest.Create(targetShareUrl);
+                pageReq.Method = "GET";
+                pageReq.UserAgent = MobileIosUserAgent;
+                pageReq.AllowAutoRedirect = true;
+                pageReq.Proxy = null;
+                pageReq.Timeout = 20000;
+                pageReq.ReadWriteTimeout = 20000;
+
+                string html;
+                string resolvedUri;
+                using (HttpWebResponse pageResp = (HttpWebResponse)pageReq.GetResponse())
+                {
+                    resolvedUri = pageResp.ResponseUri != null ? pageResp.ResponseUri.AbsoluteUri : targetShareUrl;
+                    using (StreamReader sr = new StreamReader(pageResp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        html = sr.ReadToEnd();
+                    }
+                }
+
+                if (isCancelled != null && isCancelled()) return false;
+
+                Match resIdMatch = DouyinIdRegex.Match(resolvedUri);
+                if (resIdMatch.Success) resolvedVideoId = resIdMatch.Groups[1].Value;
+
+                Match routerMatch = RouterDataRegex.Match(html ?? string.Empty);
+                if (!routerMatch.Success)
+                {
+                    errorSummary = "未能从抖音分享页解析到视频数据。";
+                    errorAdvice = "请确认该抖音链接在浏览器中可以正常打开，且不是已删除或私密作品。";
+                    errorRaw = "未找到页面视频数据（地址：" + resolvedUri + "）";
+                    return false;
+                }
+
+                string routerJson = routerMatch.Groups[1].Value;
+                Match playMatch = PlayAddrUrlRegex.Match(routerJson);
+                if (!playMatch.Success)
+                {
+                    if (routerJson.IndexOf("\"images\":[{", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        errorSummary = "该抖音链接是「图文作品」，不是视频。";
+                        errorAdvice = "当前下载器用于下载视频或音频，请跳过图文作品。";
+                        errorRaw = "检测到图文类型。";
+                    }
+                    else
+                    {
+                        errorSummary = "未能提取到抖音视频播放地址。";
+                        errorAdvice = "该作品可能受隐私限制或已被作者删除。";
+                        errorRaw = "未找到视频播放直链。";
+                    }
+                    return false;
+                }
+
+                string rawVideoUrl = Regex.Unescape(playMatch.Groups[1].Value);
+                string noWatermarkUrl = rawVideoUrl.Replace("/playwm/", "/play/");
+
+                string title = string.Empty;
+                Match descMatch = DescRegex.Match(routerJson);
+                if (descMatch.Success)
+                {
+                    try { title = Regex.Unescape(descMatch.Groups[1].Value); }
+                    catch { title = descMatch.Groups[1].Value; }
+                }
+                resolvedTitle = title;
+
+                string fallbackId = string.IsNullOrWhiteSpace(resolvedVideoId) ? DateTime.Now.ToString("yyyyMMdd_HHmmss") : resolvedVideoId;
+                string safeTitle = SanitizeFileName(title, "抖音视频_" + fallbackId);
+                string mp4Path = Path.Combine(saveDir, safeTitle + ".mp4");
+                tempPartFile = mp4Path + ".part";
+                if (File.Exists(tempPartFile)) { try { File.Delete(tempPartFile); } catch { } }
+
+                HttpWebRequest vidReq = (HttpWebRequest)WebRequest.Create(noWatermarkUrl);
+                vidReq.Method = "GET";
+                vidReq.UserAgent = MobileIosUserAgent;
+                vidReq.Referer = "https://www.iesdouyin.com/";
+                vidReq.AllowAutoRedirect = true;
+                vidReq.Proxy = null;
+                vidReq.Timeout = 25000;
+                vidReq.ReadWriteTimeout = 30000;
+
+                using (HttpWebResponse vidResp = (HttpWebResponse)vidReq.GetResponse())
+                {
+                    long totalBytes = vidResp.ContentLength;
+                    using (Stream netStream = vidResp.GetResponseStream())
+                    using (FileStream fs = new FileStream(tempPartFile, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        byte[] buffer = new byte[65536];
+                        long downloaded = 0;
+                        Stopwatch speedWatch = Stopwatch.StartNew();
+                        long lastTick = 0;
+                        int read;
+                        while ((read = netStream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            if (isCancelled != null && isCancelled()) break;
+                            fs.Write(buffer, 0, read);
+                            downloaded += read;
+
+                            long nowMs = speedWatch.ElapsedMilliseconds;
+                            if (nowMs - lastTick >= 150 || (totalBytes > 0 && downloaded >= totalBytes))
+                            {
+                                lastTick = nowMs;
+                                double sec = Math.Max(0.1, nowMs / 1000.0);
+                                double mbPerSec = (downloaded / 1048576.0) / sec;
+                                double pct = totalBytes > 0 ? Math.Max(0, Math.Min(100.0, (downloaded * 100.0) / totalBytes)) : -1;
+                                if (onProgress != null) onProgress(pct, downloaded, totalBytes, mbPerSec);
+                            }
+                        }
+                    }
+                }
+
+                if (isCancelled != null && isCancelled())
+                {
+                    if (File.Exists(tempPartFile)) { try { File.Delete(tempPartFile); } catch { } }
+                    return false;
+                }
+
+                mp4Path = MovePartToFinalPath(tempPartFile, mp4Path);
+                tempPartFile = string.Empty;
+
+                string finalPath = mp4Path;
+                if (audioOnly)
+                {
+                    string ffmpegDir = FindFfmpegBinDir();
+                    string ffmpegExe = string.IsNullOrWhiteSpace(ffmpegDir) ? string.Empty : Path.Combine(ffmpegDir, "ffmpeg.exe");
+                    if (!string.IsNullOrWhiteSpace(ffmpegExe) && File.Exists(ffmpegExe))
+                    {
+                        if (onStage != null) onStage("正在提取纯音频...");
+                        string m4aPath = Path.Combine(saveDir, safeTitle + ".m4a");
+                        int ffExit;
+                        ToolAdapterRegistry.CaptureCommandOutput(
+                            ffmpegExe,
+                            "-y -i \"" + mp4Path + "\" -vn -c:a copy \"" + m4aPath + "\"",
+                            saveDir,
+                            60000,
+                            out ffExit);
+                        if (ffExit == 0 && File.Exists(m4aPath))
+                        {
+                            try { File.Delete(mp4Path); } catch { }
+                            finalPath = m4aPath;
+                        }
+                    }
+                }
+
+                savedFilePath = finalPath;
+                if (!string.IsNullOrWhiteSpace(resolvedVideoId))
+                {
+                    _historyStore.MarkDownloaded(resolvedVideoId, resolvedTitle, finalPath);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!string.IsNullOrWhiteSpace(tempPartFile) && File.Exists(tempPartFile))
+                {
+                    try { File.Delete(tempPartFile); } catch { }
+                }
+                errorSummary = "抖音视频下载失败（网络请求异常）。";
+                errorAdvice = "请检查网络连接是否正常，确认该链接可在浏览器正常播放后重试。";
+                errorRaw = ex.Message;
+                return false;
+            }
         }
 
         private void StartNativeDouyinDownload(string url, string saveDir, bool audioOnly)
@@ -558,210 +890,363 @@ namespace DesktopToolbox.Views
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string tempPartFile = string.Empty;
-                try
-                {
-                    string targetShareUrl = url;
-                    Match idMatch = DouyinIdRegex.Match(url);
-                    if (idMatch.Success && url.IndexOf("v.douyin.com", StringComparison.OrdinalIgnoreCase) < 0)
+                string savedPath, vid, title, errSum, errAdv, errRaw;
+                bool ok = DownloadSingleDouyinVideoSync(
+                    url, saveDir, audioOnly,
+                    delegate { return _userStopped; },
+                    delegate(double pct, long dl, long total, double speed)
                     {
-                        targetShareUrl = "https://www.iesdouyin.com/share/video/" + idMatch.Groups[1].Value + "/";
-                    }
-
-                    HttpWebRequest pageReq = (HttpWebRequest)WebRequest.Create(targetShareUrl);
-                    pageReq.Method = "GET";
-                    pageReq.UserAgent = MobileIosUserAgent;
-                    pageReq.AllowAutoRedirect = true;
-                    pageReq.Proxy = null; // 国内抖音直连，避免走境外代理导致 403
-                    pageReq.Timeout = 20000;
-                    pageReq.ReadWriteTimeout = 20000;
-
-                    string html;
-                    string resolvedUri;
-                    using (HttpWebResponse pageResp = (HttpWebResponse)pageReq.GetResponse())
-                    {
-                        resolvedUri = pageResp.ResponseUri != null ? pageResp.ResponseUri.AbsoluteUri : targetShareUrl;
-                        using (StreamReader sr = new StreamReader(pageResp.GetResponseStream(), Encoding.UTF8))
+                        Dispatcher.BeginInvoke(new Action(delegate
                         {
-                            html = sr.ReadToEnd();
-                        }
-                    }
-
-                    if (_userStopped)
-                    {
-                        FinishNativeDouyinStopped();
-                        return;
-                    }
-
-                    Match routerMatch = RouterDataRegex.Match(html ?? string.Empty);
-                    if (!routerMatch.Success)
-                    {
-                        FinishNativeDouyinError("未能从抖音分享页解析到视频数据。", "请确认该抖音链接在浏览器中可以正常打开，且不是已删除或私密作品。", "未找到 _ROUTER_DATA 数据（跳转地址：" + resolvedUri + "）", saveDir);
-                        return;
-                    }
-
-                    string routerJson = routerMatch.Groups[1].Value;
-                    Match playMatch = PlayAddrUrlRegex.Match(routerJson);
-                    if (!playMatch.Success)
-                    {
-                        if (routerJson.IndexOf("\"images\":[{", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            FinishNativeDouyinError("该抖音链接是「图文作品」，不是视频。", "当前下载器用于下载视频/音频，请粘贴抖音视频作品链接。", "检测到抖音图文类型（images）。", saveDir);
-                        }
-                        else
-                        {
-                            FinishNativeDouyinError("未能提取到抖音视频播放地址。", "该作品可能受隐私限制或已被作者删除。", "未找到 play_addr.url_list。", saveDir);
-                        }
-                        return;
-                    }
-
-                    string rawVideoUrl = Regex.Unescape(playMatch.Groups[1].Value);
-                    string noWatermarkUrl = rawVideoUrl.Replace("/playwm/", "/play/");
-
-                    string title = string.Empty;
-                    Match descMatch = DescRegex.Match(routerJson);
-                    if (descMatch.Success)
-                    {
-                        try { title = Regex.Unescape(descMatch.Groups[1].Value); }
-                        catch { title = descMatch.Groups[1].Value; }
-                    }
-
-                    string fallbackId = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-                    Match resIdMatch = DouyinIdRegex.Match(resolvedUri);
-                    if (resIdMatch.Success) fallbackId = resIdMatch.Groups[1].Value;
-
-                    string safeTitle = SanitizeFileName(title, "抖音视频_" + fallbackId);
-                    string mp4Path = Path.Combine(saveDir, safeTitle + ".mp4");
-                    tempPartFile = mp4Path + ".part";
-                    if (File.Exists(tempPartFile))
-                    {
-                        try { File.Delete(tempPartFile); } catch { }
-                    }
-
-                    HttpWebRequest vidReq = (HttpWebRequest)WebRequest.Create(noWatermarkUrl);
-                    vidReq.Method = "GET";
-                    vidReq.UserAgent = MobileIosUserAgent;
-                    vidReq.Referer = "https://www.iesdouyin.com/";
-                    vidReq.AllowAutoRedirect = true;
-                    vidReq.Proxy = null;
-                    vidReq.Timeout = 25000;
-                    vidReq.ReadWriteTimeout = 30000;
-
-                    using (HttpWebResponse vidResp = (HttpWebResponse)vidReq.GetResponse())
-                    {
-                        long totalBytes = vidResp.ContentLength;
-                        using (Stream netStream = vidResp.GetResponseStream())
-                        using (FileStream fs = new FileStream(tempPartFile, FileMode.Create, FileAccess.Write, FileShare.None))
-                        {
-                            byte[] buffer = new byte[65536];
-                            long downloaded = 0;
-                            Stopwatch speedWatch = Stopwatch.StartNew();
-                            long lastUiTick = 0;
-
-                            int read;
-                            while ((read = netStream.Read(buffer, 0, buffer.Length)) > 0)
+                            if (!_isNativeDownloading) return;
+                            if (pct >= 0)
                             {
-                                if (_userStopped)
-                                {
-                                    break;
-                                }
-                                fs.Write(buffer, 0, read);
-                                downloaded += read;
-
-                                long nowMs = speedWatch.ElapsedMilliseconds;
-                                if (nowMs - lastUiTick >= 120 || (totalBytes > 0 && downloaded >= totalBytes))
-                                {
-                                    lastUiTick = nowMs;
-                                    double sec = Math.Max(0.1, nowMs / 1000.0);
-                                    double mbPerSec = (downloaded / 1048576.0) / sec;
-                                    long dlSnap = downloaded;
-                                    long totalSnap = totalBytes;
-                                    double speedSnap = mbPerSec;
-
-                                    Dispatcher.BeginInvoke(new Action(delegate
-                                    {
-                                        if (!_isNativeDownloading) return;
-                                        if (totalSnap > 0)
-                                        {
-                                            double pct = Math.Max(0, Math.Min(100.0, (dlSnap * 100.0) / totalSnap));
-                                            DownloadProgressBar.IsIndeterminate = false;
-                                            DownloadProgressBar.Value = pct;
-                                            ProgressTitleText.Text = string.Format("正在下载抖音无水印视频... {0:0.0}%", pct);
-                                            ProgressDetailText.Text = string.Format("已下载 {0:0.00} 兆 / 共 {1:0.00} 兆  |  速度 {2:0.00} 兆/秒",
-                                                dlSnap / 1048576.0, totalSnap / 1048576.0, speedSnap);
-                                        }
-                                        else
-                                        {
-                                            DownloadProgressBar.IsIndeterminate = true;
-                                            ProgressTitleText.Text = "正在下载抖音无水印视频...";
-                                            ProgressDetailText.Text = string.Format("已下载 {0:0.00} 兆  |  速度 {1:0.00} 兆/秒",
-                                                dlSnap / 1048576.0, speedSnap);
-                                        }
-                                    }));
-                                }
+                                DownloadProgressBar.IsIndeterminate = false;
+                                DownloadProgressBar.Value = pct;
+                                ProgressTitleText.Text = string.Format("正在下载抖音无水印视频... {0:0.0}%", pct);
+                                ProgressDetailText.Text = string.Format("已下载 {0:0.00} 兆 / 共 {1:0.00} 兆  |  速度 {2:0.00} 兆/秒",
+                                    dl / 1048576.0, total / 1048576.0, speed);
                             }
-                        }
-                    }
-
-                    if (_userStopped)
-                    {
-                        if (File.Exists(tempPartFile)) { try { File.Delete(tempPartFile); } catch { } }
-                        FinishNativeDouyinStopped();
-                        return;
-                    }
-
-                    mp4Path = MovePartToFinalPath(tempPartFile, mp4Path);
-                    tempPartFile = string.Empty;
-
-                    string finalSavedPath = mp4Path;
-                    if (audioOnly)
-                    {
-                        string ffmpegDir = FindFfmpegBinDir();
-                        string ffmpegExe = string.IsNullOrWhiteSpace(ffmpegDir) ? string.Empty : Path.Combine(ffmpegDir, "ffmpeg.exe");
-                        if (!string.IsNullOrWhiteSpace(ffmpegExe) && File.Exists(ffmpegExe))
-                        {
-                            Dispatcher.BeginInvoke(new Action(delegate
+                            else
                             {
                                 DownloadProgressBar.IsIndeterminate = true;
-                                ProgressTitleText.Text = "正在提取纯音频...";
-                                ProgressDetailText.Text = "即将完成，请稍候...";
-                            }));
-
-                            string m4aPath = Path.Combine(saveDir, safeTitle + ".m4a");
-                            int ffExit;
-                            ToolAdapterRegistry.CaptureCommandOutput(
-                                ffmpegExe,
-                                "-y -i \"" + mp4Path + "\" -vn -c:a copy \"" + m4aPath + "\"",
-                                saveDir,
-                                60000,
-                                out ffExit);
-                            if (ffExit == 0 && File.Exists(m4aPath))
-                            {
-                                try { File.Delete(mp4Path); } catch { }
-                                finalSavedPath = m4aPath;
+                                ProgressTitleText.Text = "正在下载抖音无水印视频...";
+                                ProgressDetailText.Text = string.Format("已下载 {0:0.00} 兆  |  速度 {1:0.00} 兆/秒",
+                                    dl / 1048576.0, speed);
                             }
-                        }
-                    }
+                        }));
+                    },
+                    delegate(string stage)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            DownloadProgressBar.IsIndeterminate = true;
+                            ProgressTitleText.Text = stage;
+                            ProgressDetailText.Text = "即将完成，请稍候...";
+                        }));
+                    },
+                    out savedPath, out vid, out title, out errSum, out errAdv, out errRaw);
 
-                    FinishNativeDouyinSuccess(finalSavedPath, saveDir);
-                }
-                catch (Exception ex)
+                if (_userStopped)
                 {
-                    if (!string.IsNullOrWhiteSpace(tempPartFile) && File.Exists(tempPartFile))
-                    {
-                        try { File.Delete(tempPartFile); } catch { }
-                    }
-                    if (_userStopped)
-                    {
-                        FinishNativeDouyinStopped();
-                    }
-                    else
-                    {
-                        FinishNativeDouyinError("抖音视频下载失败（网络请求异常）。", "请检查网络连接是否正常，确认该链接可在浏览器正常播放后重试。", ex.Message, saveDir);
-                    }
+                    FinishNativeDouyinStopped();
+                }
+                else if (ok)
+                {
+                    FinishNativeDouyinSuccess(savedPath, saveDir);
+                }
+                else
+                {
+                    FinishNativeDouyinError(errSum, errAdv, errRaw, saveDir);
                 }
             });
         }
+
+        // ==================== 标签页 2：抖音关键词自动采集与批量下载 ====================
+
+        private void SetAutoUiBusy(bool busy)
+        {
+            _isAutoBusy = busy;
+            AutoRunBtn.IsEnabled = !busy;
+            AutoKeywordBox.IsEnabled = !busy;
+            AutoCountBox.IsEnabled = !busy;
+            AutoIncludeBox.IsEnabled = !busy;
+            AutoExcludeBox.IsEnabled = !busy;
+            AutoStopBtn.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            AutoDownloadSelectedBtn.IsEnabled = !busy && _autoVideos.Count > 0;
+        }
+
+        private void AutoRunBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isAutoBusy) return;
+            string keyword = (AutoKeywordBox.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(keyword))
+            {
+                MessageBox.Show(this, "请先输入您想采集的抖音关键词（例如：公路车压弯）。", "请输入关键词", MessageBoxButton.OK, MessageBoxImage.Information);
+                AutoKeywordBox.Focus();
+                return;
+            }
+
+            int count = 10;
+            if (!int.TryParse((AutoCountBox.Text ?? string.Empty).Trim(), out count) || count <= 0)
+            {
+                count = 10;
+                AutoCountBox.Text = "10";
+            }
+            if (count > 100) count = 100;
+
+            SavePreferences();
+            UpdateAutoTargetDirPreview();
+
+            bool autoStartDownload = AutoStartDownloadCheck.IsChecked == true;
+            bool skipDup = AutoSkipDupCheck.IsChecked == true;
+            bool audioOnly = IsAudioOnlySelected();
+            string saveDir = ResolveAutoSaveDirectory();
+
+            DouyinSearchOptions opts = new DouyinSearchOptions
+            {
+                Keyword = keyword,
+                TargetCount = count,
+                IncludeKeywords = (AutoIncludeBox.Text ?? string.Empty).Trim(),
+                ExcludeKeywords = (AutoExcludeBox.Text ?? string.Empty).Trim(),
+                SkipDuplicates = skipDup,
+                ProfileDirectory = Path.Combine(ResolveToolBaseDir(), "douyin_browser_profile")
+            };
+
+            _autoVideos.Clear();
+            SetAutoUiBusy(true);
+            AutoProgressBar.IsIndeterminate = true;
+            AutoProgressBar.Value = 0;
+            AutoStatusText.Text = "正在启动专用浏览器并搜索抖音关键词“" + keyword + "”...";
+
+            _autoCts = new CancellationTokenSource();
+            CancellationToken ct = _autoCts.Token;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                DouyinSearchResult res = DouyinSearchCollector.Collect(
+                    opts,
+                    _historyStore,
+                    delegate(string statusMsg)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate { AutoStatusText.Text = statusMsg; }));
+                    },
+                    delegate(DouyinCollectedVideo discovered)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            _autoVideos.Add(discovered);
+                            AutoProgressBar.IsIndeterminate = false;
+                            AutoProgressBar.Value = Math.Min(100.0, (_autoVideos.Count * 100.0) / Math.Max(1, count));
+                        }));
+                    },
+                    ct);
+
+                if (res.Cancelled)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        AutoProgressBar.IsIndeterminate = false;
+                        AutoStatusText.Text = string.Format("已手动停止采集（当前列表已保留 {0} 个视频）。", _autoVideos.Count);
+                        SetAutoUiBusy(false);
+                    }));
+                    return;
+                }
+
+                if (!res.Success && res.Videos.Count == 0)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        AutoProgressBar.IsIndeterminate = false;
+                        AutoStatusText.Text = "采集未能获取视频：" + (string.IsNullOrWhiteSpace(res.ErrorMessage) ? "未找到符合条件的新视频。" : res.ErrorMessage);
+                        SetAutoUiBusy(false);
+                    }));
+                    return;
+                }
+
+                if (res.Videos.Count == 0)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        AutoProgressBar.IsIndeterminate = false;
+                        AutoProgressBar.Value = 100;
+                        AutoStatusText.Text = string.Format("采集完成，未找到新的可下载视频（已跳过重复 {0} 个，条件过滤 {1} 个）。",
+                            res.SkippedDuplicateCount, res.FilteredOutCount);
+                        SetAutoUiBusy(false);
+                    }));
+                    return;
+                }
+
+                if (autoStartDownload)
+                {
+                    ExecuteBatchDownloadInBackground(res.Videos, saveDir, audioOnly, res.SkippedDuplicateCount, ct);
+                }
+                else
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        AutoProgressBar.IsIndeterminate = false;
+                        AutoProgressBar.Value = 100;
+                        AutoStatusText.Text = string.Format("✅ 采集完成！共发现 {0} 个符合条件的视频（已跳过重复 {1} 个）。勾选您需要的视频后点击「下载已勾选视频」即可。",
+                            res.Videos.Count, res.SkippedDuplicateCount);
+                        SetAutoUiBusy(false);
+                    }));
+                }
+            });
+        }
+
+        private void AutoDownloadSelectedBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isAutoBusy) return;
+            List<DouyinCollectedVideo> selected = new List<DouyinCollectedVideo>();
+            for (int i = 0; i < _autoVideos.Count; i++)
+            {
+                if (_autoVideos[i].IsSelected && !_autoVideos[i].HasSavedFile)
+                {
+                    selected.Add(_autoVideos[i]);
+                }
+            }
+            if (selected.Count == 0)
+            {
+                MessageBox.Show(this, "当前没有勾选待下载的视频。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            string saveDir = ResolveAutoSaveDirectory();
+            bool audioOnly = IsAudioOnlySelected();
+            SetAutoUiBusy(true);
+            _autoCts = new CancellationTokenSource();
+            CancellationToken ct = _autoCts.Token;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ExecuteBatchDownloadInBackground(selected, saveDir, audioOnly, 0, ct);
+            });
+        }
+
+        private void ExecuteBatchDownloadInBackground(
+            List<DouyinCollectedVideo> targets,
+            string saveDir,
+            bool audioOnly,
+            int skippedDupCount,
+            CancellationToken ct)
+        {
+            try
+            {
+                if (!Directory.Exists(saveDir)) Directory.CreateDirectory(saveDir);
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    AutoStatusText.Text = "无法创建保存目录：" + ex.Message;
+                    SetAutoUiBusy(false);
+                }));
+                return;
+            }
+
+            int total = targets.Count;
+            int successCount = 0;
+            int failCount = 0;
+
+            for (int i = 0; i < total; i++)
+            {
+                if (ct.IsCancellationRequested) break;
+                DouyinCollectedVideo item = targets[i];
+                int index = i + 1;
+
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    item.StatusText = "解析无水印中...";
+                    AutoProgressBar.IsIndeterminate = false;
+                    AutoProgressBar.Value = ((index - 1) * 100.0) / Math.Max(1, total);
+                    AutoStatusText.Text = string.Format("正在批量无水印下载：第 {0} / {1} 个 — {2}", index, total, item.Title);
+                }));
+
+                string savedPath, vid, title, errSum, errAdv, errRaw;
+                bool ok = DownloadSingleDouyinVideoSync(
+                    item.VideoUrl,
+                    saveDir,
+                    audioOnly,
+                    delegate { return ct.IsCancellationRequested; },
+                    delegate(double pct, long dl, long totalBytes, double speed)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            if (pct >= 0)
+                            {
+                                item.StatusText = string.Format("下载中 {0:0}%", pct);
+                                double overall = (((index - 1) + pct / 100.0) * 100.0) / Math.Max(1, total);
+                                AutoProgressBar.Value = Math.Min(100.0, overall);
+                                AutoStatusText.Text = string.Format("正在批量无水印下载：第 {0} / {1} 个（{2:0.0}% · {3:0.00} 兆/秒）",
+                                    index, total, pct, speed);
+                            }
+                            else
+                            {
+                                item.StatusText = "下载中...";
+                            }
+                        }));
+                    },
+                    delegate(string stage)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate { item.StatusText = stage; }));
+                    },
+                    out savedPath, out vid, out title, out errSum, out errAdv, out errRaw);
+
+                if (ct.IsCancellationRequested)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate { item.StatusText = "已停止"; }));
+                    break;
+                }
+
+                if (ok)
+                {
+                    successCount++;
+                    string sp = savedPath;
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        item.SavedFilePath = sp;
+                        item.StatusText = "✅ 已完成";
+                        RefreshHistoryCountUi();
+                    }));
+                }
+                else
+                {
+                    failCount++;
+                    string es = string.IsNullOrWhiteSpace(errSum) ? "下载失败" : errSum;
+                    Dispatcher.BeginInvoke(new Action(delegate { item.StatusText = "❌ " + es; }));
+                }
+
+                // 每条之间短暂缓冲，避免频繁请求触发限流
+                if (i + 1 < total && !ct.IsCancellationRequested)
+                {
+                    Thread.Sleep(600);
+                }
+            }
+
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                AutoProgressBar.IsIndeterminate = false;
+                AutoProgressBar.Value = ct.IsCancellationRequested ? AutoProgressBar.Value : 100;
+                if (ct.IsCancellationRequested)
+                {
+                    AutoStatusText.Text = string.Format("已停止任务：已完成 {0} 个，失败 {1} 个。保存目录：{2}", successCount, failCount, saveDir);
+                }
+                else
+                {
+                    string dupNote = skippedDupCount > 0 ? string.Format("，跳过重复 {0} 个", skippedDupCount) : string.Empty;
+                    AutoStatusText.Text = string.Format("✅ 批量下载结束！成功 {0} 个，失败 {1} 个{2}。保存位置：{3}",
+                        successCount, failCount, dupNote, saveDir);
+                }
+                RefreshHistoryCountUi();
+                SetAutoUiBusy(false);
+            }));
+        }
+
+        private void AutoStopBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_autoCts != null)
+            {
+                try { _autoCts.Cancel(); } catch { }
+            }
+            AutoStatusText.Text = "正在停止当前采集/下载任务，请稍候...";
+        }
+
+        private void AutoRowOpenFile_Click(object sender, RoutedEventArgs e)
+        {
+            Button btn = sender as Button;
+            DouyinCollectedVideo item = btn != null ? btn.Tag as DouyinCollectedVideo : null;
+            if (item == null || !item.HasSavedFile) return;
+            try
+            {
+                Process.Start("explorer.exe", "/select,\"" + item.SavedFilePath + "\"");
+            }
+            catch
+            {
+            }
+        }
+
+        // ==================== 公共工具与原有 yt-dlp 逻辑 ====================
 
         private static string SanitizeFileName(string rawTitle, string fallback)
         {
@@ -771,21 +1256,11 @@ namespace DesktopToolbox.Views
             for (int i = 0; i < s.Length; i++)
             {
                 char c = s[i];
-                if (char.IsControl(c) || Array.IndexOf(invalid, c) >= 0)
-                {
-                    sb.Append('_');
-                }
-                else
-                {
-                    sb.Append(c);
-                }
+                if (char.IsControl(c) || Array.IndexOf(invalid, c) >= 0) sb.Append('_');
+                else sb.Append(c);
             }
-
             string cleaned = sb.ToString().Trim().TrimEnd('.');
-            if (cleaned.Length > 80)
-            {
-                cleaned = cleaned.Substring(0, 80).Trim().TrimEnd('.');
-            }
+            if (cleaned.Length > 80) cleaned = cleaned.Substring(0, 80).Trim().TrimEnd('.');
             return string.IsNullOrWhiteSpace(cleaned) ? fallback : cleaned;
         }
 
@@ -833,10 +1308,10 @@ namespace DesktopToolbox.Views
                 StopBtn.Visibility = Visibility.Collapsed;
 
                 _lastSavedFilePath = finalPath;
-                string fileName = Path.GetFileName(finalPath);
-                SuccessFileNameText.Text = "文件名称：" + fileName;
+                SuccessFileNameText.Text = "文件名称：" + Path.GetFileName(finalPath);
                 SuccessSavePathText.Text = "保存位置：" + finalPath;
                 PlayVideoBtn.IsEnabled = File.Exists(finalPath);
+                RefreshHistoryCountUi();
                 ShowStatePanel("success");
 
                 if (_dataStore != null)
@@ -1019,10 +1494,7 @@ namespace DesktopToolbox.Views
                 if (idx >= 0 && endIdx > idx + 10)
                 {
                     string candidate = line.Substring(idx + 10, endIdx - idx - 10).Trim();
-                    if (!string.IsNullOrWhiteSpace(candidate))
-                    {
-                        _lastSavedFilePath = candidate;
-                    }
+                    if (!string.IsNullOrWhiteSpace(candidate)) _lastSavedFilePath = candidate;
                 }
                 return;
             }
@@ -1070,17 +1542,10 @@ namespace DesktopToolbox.Views
             if (code == 0)
             {
                 string finalPath = _lastSavedFilePath;
-                if (string.IsNullOrWhiteSpace(finalPath) || !File.Exists(finalPath))
-                {
-                    finalPath = saveDir;
-                }
-                else
-                {
-                    _lastSavedFilePath = finalPath;
-                }
+                if (string.IsNullOrWhiteSpace(finalPath) || !File.Exists(finalPath)) finalPath = saveDir;
+                else _lastSavedFilePath = finalPath;
 
-                string fileName = File.Exists(finalPath) ? Path.GetFileName(finalPath) : "已保存到指定文件夹";
-                SuccessFileNameText.Text = "文件名称：" + fileName;
+                SuccessFileNameText.Text = "文件名称：" + (File.Exists(finalPath) ? Path.GetFileName(finalPath) : "已保存到指定文件夹");
                 SuccessSavePathText.Text = "保存位置：" + finalPath;
                 PlayVideoBtn.IsEnabled = File.Exists(finalPath);
                 ShowStatePanel("success");
@@ -1088,10 +1553,7 @@ namespace DesktopToolbox.Views
             else
             {
                 string rawErr = _errorLines.ToString().Trim();
-                if (string.IsNullOrWhiteSpace(rawErr))
-                {
-                    rawErr = _allLines.ToString().Trim();
-                }
+                if (string.IsNullOrWhiteSpace(rawErr)) rawErr = _allLines.ToString().Trim();
                 DiagnoseAndShowError(rawErr);
             }
 
@@ -1163,8 +1625,7 @@ namespace DesktopToolbox.Views
                 advice = "请查看下方提炼出的具体错误提示，检查链接、网络或登录凭证后重试。";
             }
 
-            string conciseRaw = ExtractConciseErrorLines(rawErr);
-            ShowFriendlyError(summary, advice, conciseRaw);
+            ShowFriendlyError(summary, advice, ExtractConciseErrorLines(rawErr));
         }
 
         private string ExtractConciseErrorLines(string rawErr)
@@ -1175,10 +1636,7 @@ namespace DesktopToolbox.Views
             for (int i = 0; i < lines.Length; i++)
             {
                 string l = lines[i].Trim();
-                if (l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
-                {
-                    picked.Add(l);
-                }
+                if (l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) picked.Add(l);
             }
             if (picked.Count == 0)
             {
@@ -1204,13 +1662,7 @@ namespace DesktopToolbox.Views
             _userStopped = true;
             if (_runningProcess != null)
             {
-                try
-                {
-                    if (!_runningProcess.HasExited) _runningProcess.Kill();
-                }
-                catch
-                {
-                }
+                try { if (!_runningProcess.HasExited) _runningProcess.Kill(); } catch { }
             }
         }
 
@@ -1272,11 +1724,11 @@ namespace DesktopToolbox.Views
                 try { runningProc = !_runningProcess.HasExited; } catch { }
             }
 
-            if (runningProc || _isNativeDownloading)
+            if (runningProc || _isNativeDownloading || _isAutoBusy)
             {
                 MessageBoxResult res = MessageBox.Show(
                     this,
-                    "当前仍有视频正在下载，关闭窗口将停止下载，确定要关闭吗？",
+                    "当前仍有采集或下载任务正在运行，关闭窗口将停止任务，确定要关闭吗？",
                     "确认关闭",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Question);
@@ -1286,10 +1738,8 @@ namespace DesktopToolbox.Views
                     return;
                 }
                 _userStopped = true;
-                if (runningProc)
-                {
-                    try { _runningProcess.Kill(); } catch { }
-                }
+                if (_autoCts != null) { try { _autoCts.Cancel(); } catch { } }
+                if (runningProc) { try { _runningProcess.Kill(); } catch { } }
             }
         }
     }

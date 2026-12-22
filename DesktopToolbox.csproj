@@ -130,6 +130,7 @@
     <Compile Include="Services\DataStoreService.cs" />
     <Compile Include="Services\DeploymentEngine.cs" />
     <Compile Include="Services\DiagnosticReportService.cs" />
+    <Compile Include="Services\DouyinAutomationService.cs" />
     <Compile Include="Services\DownloadService.cs" />
     <Compile Include="Services\GitHubApiService.cs" />
     <Compile Include="Services\IconService.cs" />
